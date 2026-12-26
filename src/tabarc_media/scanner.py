@@ -1,6 +1,7 @@
 """Incremental, deliberately unhurried scans of approved library roots."""
 
 import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -104,19 +105,30 @@ class Scanner:
         return not (thread and thread.is_alive())
 
     def _run(self, job_id: int, library: dict):
+        try:
+            with self.catalogue.scan_buffer() as db:
+                self._scan(db, job_id, library)
+        except (sqlite3.Error, OSError) as exc:
+            self.catalogue.update_job(job_id, state="failed", changed=0, errors=1,
+                                      message=f"{type(exc).__name__}: {exc}")
+        finally:
+            with self._lock:
+                if self._active_job == job_id:
+                    self._active_job = None
+
+    def _scan(self, db, job_id: int, library: dict):
         root = Path(library["root"])
-        started = utc_now()
-        seen = changed = errors = 0
+        seen = errors = 0
         pending: list[tuple[str, str, int, int, float]] = []
         last_error = ""
         delay = PROFILE_DELAY.get(library.get("scan_profile", "balanced"), 0.035)
 
         def flush():
-            nonlocal pending, changed
+            nonlocal pending
             if pending:
-                changed += self.catalogue.upsert_batch(library["id"], pending)
+                self.catalogue.stage_batch(db, pending)
                 pending = []
-            self.catalogue.update_job(job_id, seen=seen, changed=changed,
+            self.catalogue.update_job(job_id, seen=seen, changed=0,
                                       errors=errors, message=last_error)
 
         try:
@@ -134,7 +146,7 @@ class Scanner:
                 if self._pause.is_set():
                     flush()
                     self.catalogue.update_job(job_id, state="paused",
-                                              message="Paused; the next run rechecks this library incrementally.")
+                                              message="Paused. Resume to recheck this library from the beginning.")
                     return
                 directory = stack.pop()
                 try:
@@ -177,7 +189,7 @@ class Scanner:
             if self._pause.is_set():
                 flush()
                 self.catalogue.update_job(job_id, state="paused",
-                                          message="Paused; the next run rechecks this library incrementally.")
+                                          message="Paused. Resume to recheck this library from the beginning.")
                 return
             flush()
             if errors == 0:
@@ -186,22 +198,18 @@ class Scanner:
                 final = root.stat()
                 if (final.st_dev, final.st_ino) != actual:
                     raise ValueError("Library root changed during the scan; no records pruned.")
-                self.catalogue.finalise_scan(
-                    library["id"], started, *actual
-                )
-            self.catalogue.update_job(
-                job_id, state="completed" if not errors else "completed_with_errors",
-                seen=seen, changed=changed, errors=errors, message=last_error
-            )
-        except Exception as exc:  # noqa: BLE001
-            # The worker boundary must record unexpected failures as a job
-            # error rather than leaving the job marked as running forever.
-            # Leave old index entries untouched on failure. The error belongs
-            # in the job history rather than being swallowed by the thread.
-            self.catalogue.update_job(job_id, state="failed", seen=seen,
-                                      changed=changed, errors=errors + 1,
-                                      message=f"{type(exc).__name__}: {exc}")
-        finally:
-            with self._lock:
-                if self._active_job == job_id:
+                with self._lock:
+                    if self._pause.is_set():
+                        self.catalogue.update_job(job_id, state="paused", message="Paused before publication.")
+                        return
+                    # Once publication starts a pause would be too late.
+                    # Keep shutdown free to wait for the worker with its timeout.
                     self._active_job = None
+                self.catalogue.finalise_scan(db, library["id"], job_id, *actual)
+            else:
+                self.catalogue.update_job(job_id, state="completed_with_errors",
+                                          seen=seen, changed=0, errors=errors, message=last_error)
+        except Exception as exc:  # noqa: BLE001 - record unexpected worker failures
+            self.catalogue.update_job(job_id, state="failed", seen=seen,
+                                      changed=0, errors=errors + 1,
+                                      message=f"{type(exc).__name__}: {exc}")

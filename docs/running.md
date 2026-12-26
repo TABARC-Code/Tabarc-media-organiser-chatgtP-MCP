@@ -43,17 +43,17 @@ File browsing now has search and numbered pages, and scan history distinguishes 
 3. Add the library and click **Scan library**. The background worker reads names, sizes, file types and modification timestamps. It does not read entire video streams or calculate full hashes.
 4. The dashboard shows the number of indexed files, job history and sample filename suggestions. Suggestions use filename patterns only: they are not authoritative matches. There is **no Apply button**.
 
-Paused scans recheck the folder from the beginning when resumed. Already catalogued files are updated in place. Incomplete or faulty scans never prune unseen files from the catalogue, which matters when a network share briefly disappears.
+Paused scans recheck the folder from the beginning when resumed. The dashboard reports progress while SQLite stages the new inventory in a temporary table. A clean scan publishes the inventory, updates the root and marks the job complete in one transaction. Pausing or losing access to a folder discards the staged changes and keeps the previous inventory. The new or updated count appears at completion.
 
 ## Recovering a changed mount
 
 If a mount is replaced or remounted with a different recorded device/inode, the scan stops and keeps the existing catalogue intact. The path can be inspected through **Check root** beside the relevant library. Review the old and current identities, sample file status and actual contents of the mounted share before accepting a change.
 
-Only use **Approve changed root** when the displayed folder really belongs to the intended library. Type `REAUTHORISE` in the confirmation field. The application records an audit event and retains the existing catalogue through the first complete scan after approval. A later complete scan may reconcile entries no longer present. An incomplete scan does not clear this safeguard.
+Only use **Approve changed root** when the displayed folder really belongs to the intended library. Type `REAUTHORISE` in the confirmation field. The application records an audit event. The first successful scan after approval adds and updates the files it finds and keeps entries for missing files. A later complete scan may reconcile entries no longer present. An incomplete scan does not clear this safeguard.
 
 Reauthorisation is blocked while a scan is active. If a mount is unavailable or redirected through a symbolic link, restore the path first; approval is not offered.
 
-This is a cautious recovery mechanism, not cryptographic proof of media identity. On network storage, the recorded device/inode may change after an ordinary remount, so verifying the actual share is essential.
+An ordinary remount can change the recorded device or inode. A network share can also return an empty listing without reporting an error or changing identity. If the share looks empty, check the mount before scanning. The catalogue cannot distinguish a silent outage from an intentionally emptied folder.
 
 ## Backing up the local catalogue
 
@@ -63,9 +63,18 @@ Stop the web service before running a backup. The snapshot operation uses SQLite
 python -m tabarc_media --backup /home/user/backups/media-catalogue-2026-10-09.sqlite3
 ```
 
-For a non-default catalogue location, also specify `--data-dir /path/to/state`. The destination directory must already exist and **must be outside all registered media roots**. The backup contains your library paths, indexed filenames and job information, so treat it as private data. It is not encrypted.
+For a non-default catalogue location, also specify `--data-dir /path/to/state`. The destination directory must already exist and **must be outside all registered media roots**. The command checks the configured and resolved media paths and compares destination directories with recorded root identities. Use a separate local folder and keep mounts stable during the copy. A legacy catalogue without recorded identities cannot identify a moved directory by its old name alone. The backup contains your library paths, indexed filenames and job information, so treat it as private data. It is not encrypted.
 
-Backups cannot run while the server holds the catalogue lock. Restoring a snapshot is not yet supported through the interface; keep the original and the exported copy until a tested restore and migration procedure exists.
+The command refuses the catalogue lock and SQLite journal, WAL and shared memory filenames in the state directory. The service must release its lock before a backup can start.
+
+### Checking a restored copy
+
+1. Stop the service. Keep the existing state directory and the original snapshot intact.
+2. Create an empty, private local directory outside the media folders. Copy the snapshot into it as `catalogue.sqlite3`. Leave the old journal, WAL and shared memory files behind.
+3. Start the service with `tabarc-media --data-dir /absolute/path/to/restored-copy`. Check the library list, file counts, recent jobs and root identities before running a scan.
+4. Stop this instance when you finish checking it. Starting the service with the original state directory returns you to the original catalogue.
+
+I tested this procedure with a snapshot from the same version. It does not recover lost media files.
 
 ## Measuring scanner overhead
 
@@ -83,7 +92,7 @@ These numbers only measure the small-file inventory path on the current machine.
 - A server-side directory picker, media database lookups, metadata sidecars, duplicate detection, watcher service, API keys, AI/MCP connections and Plex/Jellyfin refreshes are not available yet.
 - The interface doesn't presently allow removing a library or editing its settings. The SQLite catalogue persists across restarts.
 - Filename suggestions are simple, unverified previews and may omit multi-episode, anime and edition details; do not use them as a source of truth.
-- File records are updated in batches; scans might take a while on large network shares. No performance claims have been established on large datasets.
+- Large scans need temporary space for file metadata and enough local disk space for the final SQLite transaction. No performance claims have been established on large datasets.
 - This is a localhost application without account authentication. **Do not expose it to the LAN or internet** using a reverse proxy without adding proper authentication and transport security.
 - A read-only *application* does not make a writable filesystem mount read-only. Where possible, test against genuinely read-only media mounts or disposable fixtures.
 

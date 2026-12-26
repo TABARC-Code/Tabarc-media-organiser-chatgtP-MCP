@@ -1,6 +1,15 @@
 import pytest
 
 from tabarc_media.catalogue import Catalogue, classify
+from tabarc_media.scanner import Scanner
+
+
+def complete_scan(store, lib):
+    scanner = Scanner(store)
+    job = scanner.start(lib)
+    scanner._thread.join(8)
+    assert not scanner._thread.is_alive()
+    assert store.job(job)["state"] == "completed"
 
 
 def test_classification():
@@ -84,10 +93,9 @@ def test_legacy_root_identity_does_not_prune_first_scan(tmp_path):
     # without assuming the first observed directory is the old one.
     with store.connect() as db:
         db.execute("UPDATE libraries SET root_device=NULL, root_inode=NULL WHERE id=?", (lib,))
-    stat = root.stat()
-    store.finalise_scan(lib, 30.0, stat.st_dev, stat.st_ino)
+    complete_scan(store, lib)
     assert len(store.files(lib)) == 1
-    store.finalise_scan(lib, 40.0, stat.st_dev, stat.st_ino)
+    complete_scan(store, lib)
     assert store.files(lib) == []
 
 
@@ -123,13 +131,11 @@ def test_changed_root_requires_explicit_confirmation_and_defers_pruning(tmp_path
     assert store.root_review(lib)["hold_prune"] is True
     assert len(store.root_review(lib)["history"]) == 1
 
-    store.upsert_batch(lib, [("new.mkv", "film", 11, 101, 50.0)])
-    store.finalise_scan(lib, 40.0, current["device"], current["inode"])
+    complete_scan(store, lib)
     assert {f["relative_path"] for f in store.files(lib)} == {"old.mkv", "new.mkv"}
     assert store.root_review(lib)["hold_prune"] is False
 
-    store.upsert_batch(lib, [("new.mkv", "film", 11, 101, 90.0)])
-    store.finalise_scan(lib, 80.0, current["device"], current["inode"])
+    complete_scan(store, lib)
     assert {f["relative_path"] for f in store.files(lib)} == {"new.mkv"}
     # The index was reconciled; no media file on either root was touched.
     assert (old_root / "old.mkv").read_bytes() == b"original"

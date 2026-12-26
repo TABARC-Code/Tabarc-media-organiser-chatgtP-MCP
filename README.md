@@ -6,7 +6,7 @@ TABARC Media Organiser is a planned, self-hosted application for sorting and mai
 
 Most of that work should happen quietly in the background. The browser interface is there to configure libraries, see what the organiser has found and deal with genuine ambiguities — not to make the user supervise every file.
 
-> **Project status — v0.1 alpha, read-only prototype.** A local web dashboard, persistent SQLite catalogue, incremental scanner, scan controls and filename-pattern previews are now in development on the draft branch. This is **not** a finished organiser: media database matching, NFO creation, renaming, duplicate management, server integrations and AI connections are still planned. The preview does not write to media files.
+> **v0.1 alpha | Read-only catalogue.** The dashboard lists files, tracks scans and previews possible names. I keep the last complete inventory visible while the next scan runs. Interrupting a scan leaves the catalogue intact. The organiser never applies a suggested rename.
 
 ## What it's for
 
@@ -114,7 +114,7 @@ python -m tabarc_media
 
 Open `http://127.0.0.1:8787` on the same machine. Add an existing absolute media folder, choose its types and applications, and start a read-only scan. The selected application names are labels only in this release — no connection to Plex or Jellyfin is attempted. Review the [running instructions](docs/running.md) before pointing it at valuable data.
 
-This prototype provides a basic setup form rather than a complete first-run wizard, and it has no NFO exporter or automatic rename facility. It does, however, include a reviewed recovery path for changed library mounts and an offline SQLite backup command. The [running guide](docs/running.md) explains both; the [roadmap](docs/roadmap.md) records what's next.
+If a drive comes back with a different identity, use **Check root** to review it. The first successful scan after approval keeps missing entries. I’ve also added an offline backup command for the catalogue. The [running guide](docs/running.md) covers recovery, backup locations and checking a restored copy.
 
 ## Development
 

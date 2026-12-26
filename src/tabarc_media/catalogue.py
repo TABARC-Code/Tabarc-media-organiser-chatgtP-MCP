@@ -221,11 +221,29 @@ class Catalogue:
             )
         return changed
 
-    def finalise_scan(self, library_id: int, started: float,
-                      root_device: int, root_inode: int, allow_prune: bool = True):
-        # Only prune after a complete scan with no errors. Otherwise an offline
-        # share would look rather convincingly like an empty library.
-        with self.write_lock, self.connect() as db:
+    @contextmanager
+    def scan_buffer(self):
+        # A connection owns its temporary table. Closing it discards an
+        # interrupted run, even when the same job is resumed after a restart.
+        with self.connect() as db:
+            db.execute("""CREATE TEMP TABLE observed (
+                relative_path TEXT PRIMARY KEY, kind TEXT NOT NULL,
+                size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+                observed_at REAL NOT NULL
+            ) WITHOUT ROWID""")
+            yield db
+
+    @staticmethod
+    def stage_batch(db, files):
+        with db:
+            db.executemany("INSERT INTO temp.observed VALUES(?,?,?,?,?)", files)
+
+    def finalise_scan(self, db, library_id: int, job_id: int,
+                      root_device: int, root_inode: int):
+        # Commit the inventory, pruning hold and job result together. The
+        # temporary table records membership independently of the wall clock.
+        with self.write_lock, db:
+            db.execute("BEGIN IMMEDIATE")
             stored = db.execute(
                 "SELECT root_device,root_inode,hold_prune FROM libraries WHERE id=?", (library_id,)
             ).fetchone()
@@ -233,18 +251,37 @@ class Catalogue:
                 raise ValueError("Library no longer exists.")
             recorded = (stored["root_device"], stored["root_inode"])
             if recorded != (None, None) and recorded != (root_device, root_inode):
-                raise ValueError("Library root changed since registration; catalogue left untouched.")
-            if allow_prune and not stored["hold_prune"] and recorded != (None, None):
-                db.execute("DELETE FROM files WHERE library_id=? AND observed_at<?",
-                           (library_id, started))
-            # Preserve records through the first complete scan after an
-            # explicitly approved root change. Later scans may reconcile them.
+                raise ValueError("Library root changed since registration. Catalogue left untouched.")
+            if not stored["hold_prune"] and recorded != (None, None):
+                db.execute("""DELETE FROM files WHERE library_id=? AND NOT EXISTS (
+                    SELECT 1 FROM temp.observed o WHERE o.relative_path=files.relative_path
+                )""", (library_id,))
+            seen = db.execute("SELECT count(*) FROM temp.observed").fetchone()[0]
+            changed = db.execute("""
+                SELECT count(*) FROM temp.observed o
+                LEFT JOIN files f ON f.library_id=? AND f.relative_path=o.relative_path
+                WHERE f.id IS NULL OR (f.kind,f.size,f.mtime_ns) != (o.kind,o.size,o.mtime_ns)
+            """, (library_id,)).fetchone()[0]
+            db.execute("""
+                INSERT INTO files(library_id,relative_path,kind,size,mtime_ns,observed_at)
+                SELECT ?,relative_path,kind,size,mtime_ns,observed_at FROM temp.observed WHERE 1
+                ON CONFLICT(library_id,relative_path) DO UPDATE SET
+                    kind=excluded.kind,size=excluded.size,mtime_ns=excluded.mtime_ns,
+                    observed_at=excluded.observed_at
+            """, (library_id,))
+            now = utc_now()
             db.execute(
                 """UPDATE libraries SET last_scan_at=?,root_device=?,root_inode=?,
                    hold_prune=0 WHERE id=?""",
-                (utc_now(), root_device, root_inode, library_id)
+                (now, root_device, root_inode, library_id)
             )
-
+            result = db.execute(
+                """UPDATE jobs SET state='completed',seen=?,changed=?,errors=0,
+                   message='',updated_at=? WHERE id=? AND library_id=? AND state='running'""",
+                (seen, changed, now, job_id, library_id)
+            )
+            if result.rowcount != 1:
+                raise ValueError("Scan job is no longer active.")
 
     def root_review(self, library_id: int):
         """Inspect the configured directory without changing media or catalogue state."""

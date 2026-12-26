@@ -129,14 +129,14 @@ function renderRootReview(report) {
     }
   }
   if (report.hold_prune) {
-    container.append(text("p", "The next clean scan will retain old catalogue records. Reconciliation can resume after that.", "hint"));
+    container.append(text("p", "The first successful scan keeps missing entries. The following successful scan can remove them from the catalogue.", "hint"));
   }
   if (report.history.length) {
     container.append(text("p", `Previous confirmations: ${report.history.length}`, "hint"));
   }
   if (report.status === "changed") {
     container.append(text("p",
-      "This path now refers to a different directory. Confirm only after checking the mounted storage yourself. Existing catalogue records are retained through the first completed scan.",
+      "This path now refers to a different directory. Confirm only after checking the mounted storage yourself. The first successful scan keeps missing entries and updates files it finds.",
       "hint"));
     const label = text("label", "Type REAUTHORISE to accept the new directory identity:");
     const input = document.createElement("input");
@@ -156,7 +156,7 @@ function renderRootReview(report) {
         confirmation: input.value
       });
       renderRootReview(updated);
-      message("Root authorised. The first complete scan will preserve existing catalogue records.");
+      message("Root authorised. The first successful scan will keep missing entries.");
     });
     container.append(approve);
   } else if (report.status === "unavailable") {
@@ -191,7 +191,11 @@ function renderJobs(jobs) {
   for (const job of jobs.slice(0, 10)) {
     const item = text("div", "", "job");
     item.append(text("strong", `Scan #${job.id} · ${job.state.replaceAll("_", " ")}`));
-    item.append(text("p", `${job.seen} seen · ${job.changed} new/updated · ${job.errors} errors`, "meta"));
+    let outcome = "Catalogue unchanged";
+    if (job.state === "running") outcome = "Changes pending";
+    if (job.state === "completed") outcome = `${job.changed.toLocaleString("en-GB")} new or updated`;
+    const errors = `${job.errors} ${job.errors === 1 ? "error" : "errors"}`;
+    item.append(text("p", `${job.seen.toLocaleString("en-GB")} seen · ${outcome} · ${errors}`, "meta"));
     if (job.message) item.append(text("p", job.message, "meta"));
     const actions = text("div", "", "actions");
     if (job.state === "running") {
@@ -202,7 +206,7 @@ function renderJobs(jobs) {
     } else if (job.state === "paused") {
       actions.append(button("Resume", async () => {
         await api(`/api/jobs/${job.id}/resume`, "POST");
-        message("Resuming from a fresh incremental scan.");
+        message("Rechecking the library from the beginning.");
       }));
     }
     item.append(actions);
